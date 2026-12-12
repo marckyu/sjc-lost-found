@@ -10,8 +10,9 @@
         "preview": "vite preview"
     },
     "dependencies": {
+        "@zumer/snapdom": "^3.1.0",
         "idb": "^8.0.4",
-        "pocketbase": "^0.28.1"
+        "vanilla-disintegrate": "^1.6.1"
     },
     "devDependencies": {
         "@types/node": "^20.10.0",

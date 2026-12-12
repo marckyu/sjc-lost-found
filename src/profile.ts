@@ -1,5 +1,6 @@
-import { pb } from './pb';
-import { updateUserAvatar } from './db';
+import { getSessionUser, thumb } from './api';
+import { reloadSessionUser } from './auth';
+import { updateUserAvatar, removeUserAvatar } from './db';
 import { showToast, openModal, closeModal, setButtonLoading } from './ui';
 
 declare global {
@@ -116,17 +117,10 @@ export function openAvatarModal(): void {
     destroyCropper();
     resetToPreviewStage();
 
-    const currentUser = pb.authStore.record;
-    const avatarField = currentUser ? (currentUser.avatar as string | undefined) : undefined;
-    const currentAvatar =
-        currentUser && avatarField
-            ? pb.files.getURL(currentUser, avatarField, { thumb: '200x200' })
-            : '';
+    const currentUser = getSessionUser();
+    const currentAvatar = currentUser?.avatar ? thumb(currentUser.avatar, '200x200') : '';
 
-    const displayName =
-        (currentUser?.fullname as string | undefined) ||
-        (currentUser?.email as string | undefined) ||
-        '?';
+    const displayName = currentUser?.fullname || currentUser?.email || '?';
 
     preview.innerHTML = currentAvatar
         ? `<img src="${currentAvatar}" alt="Current avatar">`
@@ -222,7 +216,7 @@ export function initAvatarUploader(): void {
                 return;
             }
 
-            const user = pb.authStore.record;
+            const user = getSessionUser();
             if (!user) {
                 showToast('You must be signed in.', 'error');
                 return;
@@ -233,7 +227,7 @@ export function initAvatarUploader(): void {
 
             try {
                 await updateUserAvatar(user.id, fileToUpload);
-                await pb.collection('users').authRefresh();
+                await reloadSessionUser();
 
                 showToast('Profile picture updated!', 'success');
                 closeAvatarModal();
@@ -252,7 +246,7 @@ export function initAvatarUploader(): void {
         const removeBtnEl: HTMLButtonElement = removeBtn;
 
         removeBtnEl.addEventListener('click', async () => {
-            const user = pb.authStore.record;
+            const user = getSessionUser();
             if (!user) return;
 
             if (!confirm('Remove your profile picture?')) return;
@@ -260,8 +254,8 @@ export function initAvatarUploader(): void {
             setButtonLoading(removeBtnEl, true, 'Removing...');
 
             try {
-                await pb.collection('users').update(user.id, { avatar: null });
-                await pb.collection('users').authRefresh();
+                await removeUserAvatar();
+                await reloadSessionUser();
 
                 showToast('Profile picture removed.', 'info');
                 closeAvatarModal();

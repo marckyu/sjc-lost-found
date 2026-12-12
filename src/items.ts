@@ -1,11 +1,10 @@
 import './main';
 import {
     watchItems, getClaimsByUser, getUsersByIds,
-    getAllMatches, confirmMatch, rejectMatch, createConversation,
-    markMatchCompleted, markItemReturned
+    getAllMatches, confirmMatch, rejectMatch, returnMatch
 } from './db';
 import { createClaimOffline, sendAdminMessageOffline } from './offline/wrappers';
-import { pb } from './pb';
+import { subscribe } from './realtime';
 import { onAuthChange, getUserProfile } from './auth';
 import { showToast, escapeHtml, formatDate, setButtonLoading, openModal, closeModal } from './ui';
 import type { Item, User, Claim, Match } from './types';
@@ -16,7 +15,7 @@ let allMatches: Match[] = [];
 let myClaims: Claim[] = [];
 let pendingClaimItemId: string | null = null;
 let pendingAskAdminItemId: string | null = null;
-let matchUnsubscribe: (() => Promise<void>) | null = null;
+let matchUnsubscribe: (() => void) | null = null;
 
 const userCache = new Map<string, { fullname: string; avatar: string }>();
 
@@ -80,9 +79,10 @@ function renderItems(items: Item[]): void {
                     ? '<span class="verified-badge">Verified</span>'
                     : '';
 
-            // FIX: Idinagdag natin ang condition na currentUser?.role !== 'admin'
+            // Claimable: verified, still with the office, found (not lost), not your own report.
             const canClaim =
-                item.verified && !item.recovered && item.status === 'found' && currentUser?.role !== 'admin';
+                item.verified && !item.recovered && item.status === 'found' &&
+                currentUser?.role !== 'admin' && item.userId !== currentUser?.uid;
 
             let claimBtn = '';
             if (canClaim) {
@@ -296,16 +296,8 @@ function bindMatchActions(): void {
                 btn.textContent = 'Confirming...';
 
                 try {
+                    // The server confirms the match and opens the chat between the two owners.
                     await confirmMatch(matchId);
-
-                    await createConversation({
-                        itemId: lostItem.id,
-                        itemName: `${lostItem.itemName} ↔ ${foundItem.itemName}`,
-                        user1Id: lostItem.userId,
-                        user1Name: lostItem.userName,
-                        user2Id: foundItem.userId,
-                        user2Name: foundItem.userName
-                    });
 
                     showToast('Match confirmed! Redirecting to messages...', 'success');
                     setTimeout(() => {
@@ -324,11 +316,8 @@ function bindMatchActions(): void {
                 btn.textContent = 'Processing...';
 
                 try {
-                    await markItemReturned(lostItem.id);
-                    if (foundItem.id !== lostItem.id) {
-                        await markItemReturned(foundItem.id);
-                    }
-                    await markMatchCompleted(matchId);
+                    // One call closes both reports and the match.
+                    await returnMatch(matchId);
 
                     showToast('Item marked as returned! Thank you.', 'success');
 
@@ -375,16 +364,9 @@ function subscribeMatches(): void {
         matchUnsubscribe = null;
     }
 
-    pb.collection('matches')
-        .subscribe('*', () => {
-            loadMatches();
-        })
-        .then(unsub => {
-            matchUnsubscribe = unsub;
-        })
-        .catch(err => {
-            console.error('Matches subscribe failed:', err);
-        });
+    matchUnsubscribe = subscribe('matches', () => {
+        loadMatches();
+    });
 }
 
 let imageModalReady = false;
@@ -622,6 +604,17 @@ function filterItems(): void {
     });
 
     renderItems(filtered);
+}
+
+// Pre-fill the filters from the home page search and category links (?q=&category=).
+const pageParams = new URLSearchParams(window.location.search);
+const searchBox = document.getElementById('searchInput') as HTMLInputElement | null;
+const categoryBox = document.getElementById('categoryFilter') as HTMLSelectElement | null;
+const linkedSearch = pageParams.get('q')?.trim();
+const linkedCategory = pageParams.get('category');
+if (searchBox && linkedSearch) searchBox.value = linkedSearch;
+if (categoryBox && Array.from(categoryBox.options).some(o => o.value === linkedCategory)) {
+    categoryBox.value = linkedCategory!;
 }
 
 document.getElementById('searchInput')?.addEventListener('input', filterItems);

@@ -1,5 +1,14 @@
-import type { RecordModel } from 'pocketbase';
-import { pb } from './pb';
+import {
+    api,
+    clearSession,
+    getSessionUser,
+    getToken,
+    onSessionChange,
+    setSession,
+    thumb,
+    updateSessionUser,
+    type SessionUser
+} from './api';
 import type { User, AuthResult } from './types';
 
 const PHINMAED_REGEX = /^[a-zA-Z0-9._%+-]+@phinmaed\.com$/;
@@ -18,42 +27,44 @@ function toDate(value?: string | null): Date | null {
     return isNaN(d.getTime()) ? null : d;
 }
 
-function toUser(rec: RecordModel): User {
+function toUser(rec: SessionUser): User {
     return {
         uid: rec.id,
-        fullName: (rec.fullname as string) || String(rec.email).split('@')[0],
-        email: rec.email as string,
+        fullName: rec.fullname || String(rec.email).split('@')[0],
+        email: rec.email,
         role: rec.role === 'admin' ? 'admin' : 'user',
-        avatar: rec.avatar
-            ? pb.files.getURL(rec, rec.avatar as string, { thumb: '100x100' })
-            : '',
-        createdAt: toDate(rec.created) ?? new Date()
+        avatar: rec.avatar ? thumb(rec.avatar, '100x100') : '',
+        createdAt: toDate(rec.createdAt) ?? new Date()
     };
-}
-
-function currentRecord(): RecordModel | null {
-    return pb.authStore.isValid ? pb.authStore.record : null;
 }
 
 let refreshOnce: Promise<void> | null = null;
 
+/** Renews the token and re-reads the profile once per page load. */
 function refreshSession(): Promise<void> {
-    if (!pb.authStore.isValid) return Promise.resolve();
+    if (!getToken()) return Promise.resolve();
     if (!refreshOnce) {
-        refreshOnce = pb
-            .collection('users')
-            .authRefresh()
-            .then(() => undefined)
+        refreshOnce = api
+            .post<{ token: string; user: SessionUser }>('/auth/refresh')
+            .then(res => setSession(res.token, res.user))
             .catch((err: any) => {
-                if ([401, 403, 404].includes(err?.status)) pb.authStore.clear();
+                // 401 already clears the session inside api.ts
+                if ([401, 403, 404].includes(err?.status)) clearSession();
             });
     }
     return refreshOnce;
 }
 
+/** Re-reads the signed-in user's profile (e.g. after changing the avatar). */
+export async function reloadSessionUser(): Promise<void> {
+    if (!getToken()) return;
+    const user = await api.get<SessionUser>('/auth/me');
+    updateSessionUser(user);
+}
+
 function apiErrorMessage(err: any, fallback: string): string {
     if (err?.status === 0) {
-        return 'Cannot reach the server. Make sure PocketBase is running.';
+        return 'Cannot reach the server. Make sure the API is running.';
     }
     return err?.response?.message || err?.response?.error || fallback;
 }
@@ -82,8 +93,7 @@ export async function requestSignUpOtp(
     }
 
     try {
-        await pb.send('/signup-request-otp', {
-            method: 'POST',
+        await api.post('/auth/signup/request-otp', {
             body: { fullName, email: email.trim().toLowerCase() }
         });
 
@@ -111,8 +121,7 @@ export async function completeSignUp(
     }
 
     try {
-        const res: any = await pb.send('/signup-verify-otp', {
-            method: 'POST',
+        const res: any = await api.post('/auth/signup/verify', {
             body: { fullName, email: email.trim().toLowerCase(), password, otp }
         });
 
@@ -143,12 +152,16 @@ export async function signIn(email: string, password: string): Promise<AuthResul
     }
 
     try {
-        const authData = await pb.collection('users').authWithPassword(email, password);
+        const res = await api.post<{ token: string; user: SessionUser }>('/auth/login', {
+            body: { email: email.trim(), password }
+        });
+        refreshOnce = Promise.resolve();
+        setSession(res.token, res.user);
 
         return {
             success: true,
             message: 'Sign in successful!',
-            user: toUser(authData.record)
+            user: toUser(res.user)
         };
     } catch (err: any) {
         console.error('SIGNIN ERROR:', err?.status, err?.response ?? err);
@@ -156,7 +169,7 @@ export async function signIn(email: string, password: string): Promise<AuthResul
         let msg = 'Invalid email or password.';
 
         if (err?.status === 0) {
-            msg = 'Cannot reach the server. Make sure PocketBase is running.';
+            msg = 'Cannot reach the server. Make sure the API is running.';
         } else if (err?.status === 429) {
             msg = 'Too many attempts. Try again later.';
         } else if (err?.status && err.status !== 400) {
@@ -168,14 +181,14 @@ export async function signIn(email: string, password: string): Promise<AuthResul
 }
 
 export async function signOut(): Promise<void> {
-    pb.authStore.clear();
+    clearSession();
 }
 
 export function onAuthChange(callback: (user: AuthUser | null) => void): () => void {
     let lastUid: string | null | undefined;
 
-    return pb.authStore.onChange(() => {
-        const uid = currentRecord()?.id ?? null;
+    return onSessionChange(() => {
+        const uid = getSessionUser()?.id ?? null;
         if (uid === lastUid) return;
         lastUid = uid;
         callback(uid ? { uid } : null);
@@ -184,7 +197,7 @@ export function onAuthChange(callback: (user: AuthUser | null) => void): () => v
 
 export async function getCurrentUser(): Promise<User | null> {
     await refreshSession();
-    const rec = currentRecord();
+    const rec = getSessionUser();
     return rec ? toUser(rec) : null;
 }
 

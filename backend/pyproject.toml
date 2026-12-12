@@ -1,0 +1,8 @@
+[project]
+name = "sjc-lost-found-api"
+version = "2.0.0"
+requires-python = ">=3.10"
+
+# Lets `fastapi dev` / `fastapi run` find the app without a file argument.
+[tool.fastapi]
+entrypoint = "main:app"

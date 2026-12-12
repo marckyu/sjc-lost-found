@@ -1,7 +1,7 @@
 import { getCurrentUser, signOut } from './auth';
 import {
     watchItems, verifyItem, sendNotification, markAsRecovered, watchNotifications,
-    watchClaims, approveClaim, rejectClaim, createConversation,
+    watchClaims, approveClaim, rejectClaim,
     watchAllAdminMessages, getAdminMessagesForThread,
     buildAdminThreads, markAdminThreadAsRead, getUsersByIds,
     watchUnreadMessages, getAllMatches, confirmMatch, rejectMatch
@@ -27,6 +27,32 @@ let userMsgUnread = 0;
 let adminMsgUnread = 0;
 
 let userCache = new Map<string, { fullname: string; avatar: string }>();
+
+// ---------------------------------------------------------------------------
+// Presentation helpers (markup only, no behaviour)
+// ---------------------------------------------------------------------------
+const svgIcon = (paths: string, size = 20, stroke = 1.75): string =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const ICON_SCAN = '<path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><circle cx="12" cy="12" r="3"></circle><path d="m16 16-1.9-1.9"></path>';
+const ICON_INBOX = '<path d="M22 12h-6l-2 3h-4l-2-3H2"></path><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>';
+const ICON_SHIELD = '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path>';
+const ICON_SEARCH_X = '<path d="m13.5 8.5-5 5"></path><path d="m8.5 8.5 5 5"></path><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>';
+const ICON_IMAGE = '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>';
+
+// Same markup as the button in pages/admin.html, used to restore it after a scan.
+const RUN_AI_HTML = `${svgIcon(ICON_SCAN, 16, 2)} Run AI Match`;
+
+function emptyState(opts: { icon: string; title: string; body: string; extra?: string }): string {
+    return `
+        <div class="empty-state">
+            <span class="empty-icon">${svgIcon(opts.icon)}</span>
+            <p class="empty-title">${opts.title}</p>
+            <p class="empty-body">${opts.body}</p>
+            ${opts.extra || ''}
+        </div>
+    `;
+}
 
 const itemsList = document.getElementById('itemsList');
 const claimsList = document.getElementById('claimsList');
@@ -60,6 +86,13 @@ async function loadMatchesData(): Promise<void> {
         renderAiMatches();
     } catch (err) {
         console.error('Failed to load AI matches:', err);
+        if (aiMatchesList && aiMatchesList.querySelector('.skeleton-stack')) {
+            aiMatchesList.innerHTML = emptyState({
+                icon: ICON_SCAN,
+                title: 'Couldn\u2019t load matches',
+                body: 'Check your connection, then reload the page. You can still run AI Match.'
+            });
+        }
     }
 }
 
@@ -71,7 +104,12 @@ function renderAiMatches(): void {
     if (countEl) countEl.textContent = String(pendingMatches.length);
 
     if (pendingMatches.length === 0) {
-        aiMatchesList.innerHTML = '<div class="empty-state"><p>No AI matches found. Run AI Match to scan items.</p></div>';
+        aiMatchesList.innerHTML = emptyState({
+            icon: ICON_SCAN,
+            title: 'No potential matches yet',
+            body: 'Run AI Match to compare lost and found reports by description and photo. Likely pairs appear here for you to confirm or dismiss.',
+            extra: '<ol class="empty-steps"><li>Run AI Match, or verify a new report</li><li>Review each suggested pair</li><li>Confirm real matches, dismiss the rest</li></ol>'
+        });
         return;
     }
 
@@ -82,36 +120,42 @@ function renderAiMatches(): void {
         if (!lostItem || !foundItem) return '';
 
         const isConfirmed = match.status === 'confirmed';
-        const statusBadge = isConfirmed 
-            ? '<span class="status-badge status-verified">Confirmed</span>' 
+        const statusBadge = isConfirmed
+            ? '<span class="status-badge status-verified">Confirmed</span>'
             : '<span class="status-badge status-pending">Needs Review</span>';
 
         const actionsHtml = isConfirmed
-            ? `<span style="font-size: 12px; font-weight: 700; color: #166534;">Match Confirmed!</span>`
+            ? `<span class="match-confirmed">Match confirmed</span>`
             : `
-                <button class="admin-button" data-match-action="confirm" data-id="${match.id}">Confirm</button>
-                <button class="admin-button danger" data-match-action="reject" data-id="${match.id}">Dismiss</button>
+                <button class="btn btn-sm" type="button" data-match-action="confirm" data-id="${match.id}">Confirm</button>
+                <button class="btn btn-sm btn-secondary" type="button" data-match-action="reject" data-id="${match.id}">Dismiss</button>
             `;
 
         return `
-            <article class="claim-card" style="border-left-color: #15803d;">
-                <div class="claim-card-body">
-                    <div class="claim-card-head">
-                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <strong class="claim-item-name">${escapeHtml(lostItem.itemName)} ↔ ${escapeHtml(foundItem.itemName)}</strong>
-                            <span class="claims-count" style="background: #dcfce7; color: #166534; font-size: 11px;">${match.confidenceScore}% Match</span>
-                            ${statusBadge}
-                        </div>
-                        <small class="claim-date">${formatDate(match.createdAt)}</small>
-                    </div>
-                    <div style="font-size: 13px; color: #475569; margin-bottom: 12px;">
-                        <p><strong>Reason:</strong> ${escapeHtml(match.matchReason)}</p>
-                        <p><strong>Lost Location:</strong> ${escapeHtml(lostItem.location)} | <strong>Found Location:</strong> ${escapeHtml(foundItem.location)}</p>
-                    </div>
-                    <div class="claim-actions" style="justify-content: flex-start;">
-                        ${actionsHtml}
-                    </div>
+            <article class="match-card">
+                <div class="match-head">
+                    <span class="match-score">${match.confidenceScore}% match</span>
+                    ${statusBadge}
+                    <small class="claim-date">${formatDate(match.createdAt)}</small>
                 </div>
+                <ul class="match-pair">
+                    <li>
+                        <span class="type-chip lost">Lost</span>
+                        <div>
+                            <strong>${escapeHtml(lostItem.itemName)}</strong>
+                            <span class="muted">${escapeHtml(lostItem.location)}</span>
+                        </div>
+                    </li>
+                    <li>
+                        <span class="type-chip found">Found</span>
+                        <div>
+                            <strong>${escapeHtml(foundItem.itemName)}</strong>
+                            <span class="muted">${escapeHtml(foundItem.location)}</span>
+                        </div>
+                    </li>
+                </ul>
+                <p class="match-reason"><strong>Why:</strong> ${escapeHtml(match.matchReason)}</p>
+                <div class="claim-actions">${actionsHtml}</div>
             </article>
         `;
     }).join('');
@@ -150,74 +194,69 @@ function renderClaims(): void {
     if (countEl) countEl.textContent = String(pending.length);
 
     if (allClaims.length === 0) {
-        claimsList.innerHTML = '<div class="empty-state"><p>No claim requests yet.</p></div>';
+        claimsList.innerHTML = emptyState({
+            icon: ICON_SHIELD,
+            title: 'No claim requests',
+            body: 'When someone claims an item, their proof of ownership will show up here for you to review.'
+        });
         return;
     }
 
     claimsList.innerHTML = allClaims.map(claim => {
-        let statusClass = 'claim-status-pending';
+        let statusClass = 'status-pending';
         let statusText = 'Pending';
 
         if (claim.status === 'approved') {
-            statusClass = 'claim-status-approved';
+            statusClass = 'status-approved';
             statusText = 'Approved';
         } else if (claim.status === 'rejected') {
-            statusClass = 'claim-status-rejected';
+            statusClass = 'status-rejected';
             statusText = 'Rejected';
         }
 
         const item = allItems.find(i => i.id === claim.itemId);
         const itemThumb = item && item.imageUrls.length > 0
-            ? `<img class="claim-thumb" src="${item.imageUrls[0]}" alt="Item">`
-            : `<div class="claim-thumb-placeholder">?</div>`;
+            ? `<img class="claim-thumb" src="${escapeHtml(item.imageUrls[0])}" alt="" width="44" height="44" loading="lazy">`
+            : `<span class="thumb-empty" aria-hidden="true">${svgIcon(ICON_IMAGE, 18)}</span>`;
 
         const info = userCache.get(claim.userId);
         const avatar = info?.avatar;
         const initial = (claim.userName || '?').charAt(0).toUpperCase();
 
         const claimantAvatar = avatar
-            ? `<img src="${avatar}" alt="${escapeHtml(claim.userName)}" class="claim-claimant-avatar">`
+            ? `<img src="${escapeHtml(avatar)}" alt="" class="claim-claimant-avatar">`
             : `<span class="claim-claimant-avatar">${escapeHtml(initial)}</span>`;
 
         let actionsHtml = '';
         if (claim.status === 'pending') {
             actionsHtml = `
-                <button class="admin-button" data-claim-action="review" data-id="${claim.id}">Review</button>
+                <button class="btn btn-sm" type="button" data-claim-action="review" data-id="${claim.id}">Review Claim</button>
             `;
         }
 
         return `
             <article class="claim-card">
-                ${itemThumb}
-                <div class="claim-card-body">
-                    <div class="claim-card-head">
-                        <div>
-                            <strong class="claim-item-name">${escapeHtml(claim.itemName)}</strong>
-                            <span class="claim-status-badge ${statusClass}">${statusText}</span>
-                        </div>
+                <div class="claim-head">
+                    ${itemThumb}
+                    <div class="claim-head-main">
+                        <strong class="claim-item-name">${escapeHtml(claim.itemName)}</strong>
                         <small class="claim-date">${formatDate(claim.createdAt)}</small>
                     </div>
-                    <div class="claim-claimant-row">
-                        ${claimantAvatar}
-                        <span class="claim-claimant-name">${escapeHtml(claim.userName)}</span>
-                    </div>
-                    <div class="claim-card-grid">
-                        <div>
-                            <span class="claim-label">Contact</span>
-                            <span class="claim-value">${escapeHtml(claim.contactNumber)}</span>
-                        </div>
-                        <div>
-                            <span class="claim-label">Email</span>
-                            <span class="claim-value">${escapeHtml(claim.userEmail)}</span>
-                        </div>
-                    </div>
-                    <div class="claim-proof">
-                        <span class="claim-label">Proof of Ownership</span>
-                        <p>${escapeHtml(claim.proof)}</p>
-                    </div>
-                    ${claim.adminNote ? `<div class="claim-admin-note"><strong>Admin Note:</strong> ${escapeHtml(claim.adminNote)}</div>` : ''}
-                    <div class="claim-actions">${actionsHtml}</div>
+                    <span class="status-badge ${statusClass}">${statusText}</span>
                 </div>
+                <div class="claim-claimant-row">
+                    ${claimantAvatar}
+                    <div class="claim-claimant-meta">
+                        <span class="claim-claimant-name">${escapeHtml(claim.userName)}</span>
+                        <span class="claim-claimant-sub">${escapeHtml(claim.contactNumber)} · ${escapeHtml(claim.userEmail)}</span>
+                    </div>
+                </div>
+                <div class="claim-proof">
+                    <span class="claim-label">Proof of Ownership</span>
+                    <p>${escapeHtml(claim.proof)}</p>
+                </div>
+                ${claim.adminNote ? `<div class="claim-admin-note"><strong>Admin Note:</strong> ${escapeHtml(claim.adminNote)}</div>` : ''}
+                <div class="claim-actions">${actionsHtml}</div>
             </article>
         `;
     }).join('');
@@ -423,31 +462,8 @@ async function handleApprove(): Promise<void> {
     if (approveBtn) approveBtn.disabled = true;
 
     try {
+        // The server approves, notifies the claimant, marks the item recovered and opens the chat.
         await approveClaim(activeClaim.id, currentUser.uid, note);
-
-        const item = allItems.find(i => i.id === activeClaim!.itemId);
-        await sendNotification(
-            activeClaim.userId,
-            activeClaim.itemId,
-            `Great news! Your claim for "${activeClaim.itemName}" has been APPROVED. Please visit the SJC office to claim your item.${note ? ' Note: ' + note : ''}`
-        );
-
-        if (item) {
-            await markAsRecovered(item.id, currentUser.uid);
-
-            try {
-                await createConversation({
-                    itemId: item.id,
-                    itemName: item.itemName,
-                    user1Id: item.userId,
-                    user1Name: item.userName,
-                    user2Id: activeClaim!.userId,
-                    user2Name: activeClaim!.userName
-                });
-            } catch (convErr) {
-                console.error('Failed to create conversation:', convErr);
-            }
-        }
 
         showToast('Claim approved successfully.', 'success');
         closeReviewModal();
@@ -469,11 +485,6 @@ async function handleReject(): Promise<void> {
 
     try {
         await rejectClaim(activeClaim.id, currentUser.uid, note);
-        await sendNotification(
-            activeClaim.userId,
-            activeClaim.itemId,
-            `We're sorry, but your claim for "${activeClaim.itemName}" was not approved.${note ? ' Reason: ' + note : ''}`
-        );
 
         showToast('Claim rejected.', 'info');
         closeReviewModal();
@@ -517,29 +528,55 @@ function getFilteredItems(): Item[] {
     return filtered;
 }
 
+function clearItemFilters(): void {
+    const searchEl = document.getElementById('tableSearch') as HTMLInputElement | null;
+    const filterEl = document.getElementById('statusFilter') as HTMLSelectElement | null;
+    if (searchEl) searchEl.value = '';
+    if (filterEl) filterEl.value = 'all';
+    renderTable();
+    searchEl?.focus();
+}
+
 function renderTable(): void {
     if (!itemsList) return;
 
     const filtered = getFilteredItems();
 
+    const resultCount = document.getElementById('itemsResultCount');
+    if (resultCount) {
+        resultCount.textContent = allItems.length === 0
+            ? ''
+            : `Showing ${filtered.length} of ${allItems.length} ${allItems.length === 1 ? 'item' : 'items'}`;
+    }
+
     if (filtered.length === 0) {
-        itemsList.innerHTML = '<div class="empty-state"><p>No items found.</p></div>';
+        if (allItems.length === 0) {
+            itemsList.innerHTML = emptyState({
+                icon: ICON_INBOX,
+                title: 'No items reported yet',
+                body: 'Lost and found reports from the SJC community will appear here as soon as they are submitted.'
+            });
+        } else {
+            itemsList.innerHTML = emptyState({
+                icon: ICON_SEARCH_X,
+                title: 'No items match your search',
+                body: 'Try a different keyword or status.',
+                extra: '<button class="btn btn-secondary btn-sm" type="button" data-clear-filters>Clear Filters</button>'
+            });
+            itemsList.querySelector('[data-clear-filters]')?.addEventListener('click', clearItemFilters);
+        }
         return;
     }
 
     let html = `
-        <table class="items-table">
+        <table class="items-table" role="table">
             <thead>
-                <tr>
-                    <th>Item</th>
-                    <th>Category</th>
-                    <th>Location</th>
-                    <th>Status</th>
-                    <th>Date</th>
-                    <th>Reported By</th>
-                    <th>Contact</th>
-                    <th>Image</th>
-                    <th>Actions</th>
+                <tr role="row">
+                    <th scope="col" role="columnheader">Item</th>
+                    <th scope="col" role="columnheader">Status</th>
+                    <th scope="col" role="columnheader">Reported By</th>
+                    <th scope="col" role="columnheader">Date</th>
+                    <th scope="col" role="columnheader">Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -565,19 +602,19 @@ function renderTable(): void {
 
         const imageCell =
             item.imageUrls.length > 0
-                ? `<img class="image-thumb" src="${item.imageUrls[0]}" alt="Item" data-image-src="${item.imageUrls[0]}">`
-                : '—';
+                ? `<button type="button" class="thumb-btn" data-image-src="${escapeHtml(item.imageUrls[0])}" aria-label="View photo of ${escapeHtml(item.itemName)}"><img class="image-thumb" src="${escapeHtml(item.imageUrls[0])}" alt="" width="44" height="44" loading="lazy"></button>`
+                : `<span class="thumb-empty" aria-hidden="true">${svgIcon(ICON_IMAGE, 18)}</span>`;
 
         let actionsHtml = '';
 
         if (!item.recovered) {
             if (!item.verified) {
-                actionsHtml += `<button class="action-btn verify" data-action="verify" data-id="${item.id}">Verify</button>`;
+                actionsHtml += `<button class="btn btn-sm" type="button" data-action="verify" data-id="${item.id}">Verify</button>`;
             }
             if (item.verified) {
-                actionsHtml += `<button class="action-btn recover" data-action="recover" data-id="${item.id}">Recovered</button>`;
+                actionsHtml += `<button class="btn btn-sm" type="button" data-action="recover" data-id="${item.id}">Mark Recovered</button>`;
             }
-            actionsHtml += `<button class="action-btn notify" data-action="notify" data-id="${item.id}">Notify</button>`;
+            actionsHtml += `<button class="btn btn-sm btn-secondary" type="button" data-action="notify" data-id="${item.id}">Notify</button>`;
         }
 
         const info = userCache.get(item.userId);
@@ -585,25 +622,32 @@ function renderTable(): void {
         const initial = (item.userName || '?').charAt(0).toUpperCase();
 
         const reporterAvatar = avatar
-            ? `<img src="${avatar}" alt="${escapeHtml(item.userName)}" class="table-avatar">`
+            ? `<img src="${escapeHtml(avatar)}" alt="" class="table-avatar">`
             : `<span class="table-avatar">${escapeHtml(initial)}</span>`;
 
         html += `
-            <tr>
-                <td data-label="Item">${escapeHtml(item.itemName)}</td>
-                <td data-label="Category">${escapeHtml(item.category)}</td>
-                <td data-label="Location">${escapeHtml(item.location)}</td>
-                <td data-label="Status"><span class="status-badge ${statusClass}">${statusText}</span></td>
-                <td data-label="Date">${formatDate(item.createdAt)}</td>
-                <td data-label="By">
-                    <div class="user-cell">
-                        ${reporterAvatar}
-                        <span>${escapeHtml(item.userName)}</span>
+            <tr role="row">
+                <td data-label="Item" role="cell">
+                    <div class="item-cell">
+                        ${imageCell}
+                        <div class="item-text">
+                            <span class="cell-title">${escapeHtml(item.itemName)}</span>
+                            <span class="cell-meta"><span class="meta-category">${escapeHtml(item.category)}</span><span aria-hidden="true">·</span><span>${escapeHtml(item.location)}</span></span>
+                        </div>
                     </div>
                 </td>
-                <td data-label="Contact"><a href="mailto:${escapeHtml(item.userEmail)}" class="contact-link">${escapeHtml(item.userEmail)}</a></td>
-                <td data-label="Image">${imageCell}</td>
-                <td data-label="Actions">${actionsHtml}</td>
+                <td data-label="Status" role="cell"><span class="status-badge ${statusClass}">${statusText}</span></td>
+                <td data-label="Reported by" role="cell">
+                    <div class="user-cell">
+                        ${reporterAvatar}
+                        <div class="user-text">
+                            <span class="cell-title">${escapeHtml(item.userName)}</span>
+                            <a href="mailto:${escapeHtml(item.userEmail)}" class="contact-link">${escapeHtml(item.userEmail)}</a>
+                        </div>
+                    </div>
+                </td>
+                <td data-label="Date" class="cell-date" role="cell">${formatDate(item.createdAt)}</td>
+                <td data-label="Actions" class="cell-actions" role="cell">${actionsHtml ? `<div class="row-actions">${actionsHtml}</div>` : ''}</td>
             </tr>
         `;
     });
@@ -629,32 +673,11 @@ function bindActions(): void {
             if (action === 'verify') {
                 if (!confirm(`Verify "${item.itemName}" as a legitimate report?`)) return;
                 try {
-                    await verifyItem(id);
-
-                    try {
-                        const matches = await runMatching(item);
-                        if (matches.length > 0) {
-                            showToast(`AI found ${matches.length} match(es) for "${item.itemName}".`, 'success');
-                            await loadMatchesData();
-                        }
-                    } catch (matchErr) {
-                        console.error('Matching failed:', matchErr);
-                    }
-
-                    const verifyMsg = `Good news! Your report "${item.itemName}" has been verified by the admin.`;
-                    await sendNotification(item.userId, item.id, verifyMsg);
-                    try {
-                        await sendAdminMessageOffline({
-                            userId: item.userId,
-                            userName: item.userName,
-                            userEmail: item.userEmail,
-                            itemId: item.id,
-                            itemName: item.itemName,
-                            senderRole: 'admin',
-                            text: verifyMsg
-                        });
-                    } catch (msgErr) {
-                        console.error('Failed to open admin thread:', msgErr);
+                    // The server verifies, runs AI matching, notifies the reporter and opens the thread.
+                    const result = await verifyItem(id);
+                    if (result.matchesFound > 0) {
+                        showToast(`AI found ${result.matchesFound} match(es) for "${item.itemName}".`, 'success');
+                        await loadMatchesData();
                     }
                     showToast(`"${item.itemName}" verified successfully.`, 'success');
                 } catch (err) {
@@ -665,22 +688,8 @@ function bindActions(): void {
                 if (!confirm(`Mark "${item.itemName}" as RECOVERED? This means the item has been returned to its owner.`)) return;
                 if (!currentUser) return;
                 try {
-                    await markAsRecovered(id, currentUser.uid);
-                    const recoverMsg = `Great news! "${item.itemName}" has been marked as recovered. Thank you for reporting!`;
-                    await sendNotification(item.userId, item.id, recoverMsg);
-                    try {
-                        await sendAdminMessageOffline({
-                            userId: item.userId,
-                            userName: item.userName,
-                            userEmail: item.userEmail,
-                            itemId: item.id,
-                            itemName: item.itemName,
-                            senderRole: 'admin',
-                            text: recoverMsg
-                        });
-                    } catch (msgErr) {
-                        console.error('Failed to open admin thread:', msgErr);
-                    }
+                    // The server also notifies the reporter and opens the thread.
+                    await markAsRecovered(id);
                     showToast(`"${item.itemName}" marked as recovered.`, 'success');
                 } catch (err) {
                     console.error(err);
@@ -692,10 +701,10 @@ function bindActions(): void {
         });
     });
 
-    itemsList.querySelectorAll<HTMLImageElement>('.image-thumb').forEach(img => {
-        img.addEventListener('click', () => {
-            const src = img.dataset.imageSrc || img.src;
-            openImageModal(src);
+    itemsList.querySelectorAll<HTMLButtonElement>('.thumb-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const src = btn.dataset.imageSrc;
+            if (src) openImageModal(src);
         });
     });
 }
@@ -704,19 +713,21 @@ async function handleRunAiMatch(): Promise<void> {
     const btn = document.getElementById('testMatchBtn') as HTMLButtonElement | null;
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Scanning...';
+        btn.innerHTML = '<span class="spinner"></span> Scanning…';
     }
 
-    showToast('Running AI matching on all items...', 'info');
+    showToast('Running AI matching on all items…', 'info');
 
     try {
-        const matches = await runMatching();
+        const result = await runMatching();
         await loadMatchesData();
 
-        if (matches.length > 0) {
-            showToast(`AI found ${matches.length} match(es) in existing items!`, 'success');
+        if (result.created > 0) {
+            showToast(`AI found ${result.created} new match(es) in existing items!`, 'success');
+        } else if (result.found > 0) {
+            showToast('No new matches. Existing matches are listed below.', 'info');
         } else {
-            showToast('No new matches found.', 'info');
+            showToast('No matches found.', 'info');
         }
     } catch (err: any) {
         console.error('[admin] AI matching failed:', err);
@@ -724,7 +735,7 @@ async function handleRunAiMatch(): Promise<void> {
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path></svg> Run AI Match';
+            btn.innerHTML = RUN_AI_HTML;
         }
     }
 }
@@ -791,7 +802,7 @@ async function handleSendNotification(): Promise<void> {
 
     if (sendBtn) {
         sendBtn.disabled = true;
-        sendBtn.innerHTML = '<span class="spinner"></span> Sending...';
+        sendBtn.innerHTML = '<span class="spinner"></span> Sending…';
     }
 
     try {
@@ -878,6 +889,10 @@ function updateBellBadge(notifs: Notification[]): void {
         badge.textContent = String(unread);
         badge.hidden = unread === 0;
     }
+    document.getElementById('navBell')?.setAttribute(
+        'aria-label',
+        unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'
+    );
 }
 
 function renderAvatar(user: User): string {
@@ -1059,23 +1074,44 @@ function renderAdminNav(): void {
                 <span class="nav-bell-badge" id="navBellBadge" hidden>0</span>
             </button>
             <div class="user-menu" id="userMenu">
-                <button class="user-menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <button class="user-menu-trigger" type="button" aria-expanded="false" aria-controls="userMenuPanel" aria-label="Account menu for ${escapeHtml(currentUser.fullName)}">
                     <span class="user-avatar">${renderAvatar(currentUser)}</span>
-                    <span class="user-name">${escapeHtml(currentUser.fullName)}</span>
+                    <span class="user-meta">
+                        <span class="user-name">${escapeHtml(currentUser.fullName)}</span>
+                        <span class="user-role">Administrator</span>
+                    </span>
                     <svg class="user-menu-chevron" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <polyline points="6 9 12 15 18 9"></polyline>
                     </svg>
                 </button>
-                <div class="dropdown-menu" role="menu">
-                    <a href="javascript:void(0)" data-open-profile class="dashboard" role="menuitem">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <div class="dropdown-menu" id="userMenuPanel">
+                    <div class="dropdown-header">
+                        <strong>${escapeHtml(currentUser.fullName)}</strong>
+                        <span>${escapeHtml(currentUser.email)}</span>
+                        <span class="role-chip">Administrator</span>
+                    </div>
+                    <button type="button" data-open-profile class="dropdown-item">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="12" cy="8" r="5"></circle>
                             <path d="M20 21a8 8 0 0 0-16 0"></path>
                         </svg>
                         Profile
+                    </button>
+                    <a href="messages.html" class="dropdown-item dashboard">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                        </svg>
+                        Messages
                     </a>
-                    <a href="messages.html" class="dashboard" role="menuitem">Messages</a>
-                    <a href="javascript:void(0)" data-signout role="menuitem" class="danger">Logout</a>
+                    <div class="dropdown-sep"></div>
+                    <button type="button" data-signout class="dropdown-item danger">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                            <polyline points="16 17 21 12 16 7"></polyline>
+                            <line x1="21" y1="12" x2="9" y2="12"></line>
+                        </svg>
+                        Logout
+                    </button>
                 </div>
             </div>
         </div>
@@ -1109,12 +1145,20 @@ function renderAdminNav(): void {
     attachMsgBadge();
 }
 
+function closeUserMenu(): void {
+    const userMenu = document.getElementById('userMenu');
+    if (!userMenu || !userMenu.classList.contains('active')) return;
+    userMenu.classList.remove('active');
+    userMenu.querySelector('.user-menu-trigger')?.setAttribute('aria-expanded', 'false');
+}
+
 function bindUI(): void {
     document.getElementById('refreshBtn')?.addEventListener('click', () => {
         showToast('List refreshed.', 'info');
     });
 
     document.getElementById('testMatchBtn')?.addEventListener('click', handleRunAiMatch);
+    document.getElementById('bnProfileBtn')?.addEventListener('click', openAdminProfileModal);
 
     document.getElementById('notifySend')?.addEventListener('click', handleSendNotification);
     document.getElementById('notifyMessage')?.addEventListener('input', updateCharCounter);
@@ -1154,6 +1198,11 @@ function bindUI(): void {
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+            const menuEl = document.getElementById('userMenu');
+            if (menuEl?.classList.contains('active')) {
+                closeUserMenu();
+                menuEl.querySelector<HTMLElement>('.user-menu-trigger')?.focus();
+            }
             document.querySelectorAll<HTMLElement>('.modal:not([hidden])').forEach(m => {
                 m.hidden = true;
             });
@@ -1170,39 +1219,7 @@ function bindUI(): void {
         imageModal.querySelector('.image-modal-close')?.addEventListener('click', closeImageModal);
     }
 
-    const hamburger = document.getElementById('hamburgerBtn');
-    const navLinks = document.getElementById('navLinks');
-
-    if (hamburger && navLinks) {
-        hamburger.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const isOpen = navLinks.classList.toggle('show');
-            hamburger.setAttribute('aria-expanded', String(isOpen));
-        });
-
-        document.addEventListener('click', (e) => {
-            if (
-                navLinks.classList.contains('show') &&
-                !hamburger.contains(e.target as Node) &&
-                !navLinks.contains(e.target as Node)
-            ) {
-                navLinks.classList.remove('show');
-                hamburger.setAttribute('aria-expanded', 'false');
-            }
-        });
-
-        navLinks.querySelectorAll('a').forEach(link => {
-            link.addEventListener('click', () => {
-                navLinks.classList.remove('show');
-                hamburger.setAttribute('aria-expanded', 'false');
-            });
-        });
-    }
-
-    document.addEventListener('click', () => {
-        const userMenu = document.getElementById('userMenu');
-        if (userMenu) userMenu.classList.remove('active');
-    });
+    document.addEventListener('click', () => closeUserMenu());
 }
 
 async function initializeAdmin(): Promise<void> {

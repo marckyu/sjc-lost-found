@@ -1,19 +1,15 @@
-import type { RecordModel } from 'pocketbase';
-import { pb } from './pb';
+import { api, getToken, thumb } from './api';
+import { subscribe } from './realtime';
 import type {
     Item, ItemStatus, ItemCategory, Notification, Claim, ClaimStatus,
-    Conversation, Message, AdminMessage, AdminMessageRole, AdminThread, Match,
-    PasswordReset, PasswordResetStatus
+    Conversation, Message, AdminMessage, AdminMessageRole, AdminThread, Match
 } from './types';
 
-const ITEMS_COL = 'items';
-const NOTIFS_COL = 'notifications';
-const CLAIMS_COL = 'claims';
-const CONVS_COL = 'conversations';
-const MSGS_COL = 'messages';
-const ADMIN_MSGS_COL = 'admin_messages';
-const MATCHES_COL = 'matches';
-const PASSWORD_RESETS_COL = 'password_resets';
+/**
+ * Data layer. Same exports the pages already use, now backed by the FastAPI server.
+ * The server decides who a record belongs to (from the login token), so user ids / names /
+ * emails that older callers still pass in are ignored.
+ */
 
 function toDate(value?: string | null): Date | null {
     if (!value) return null;
@@ -21,9 +17,55 @@ function toDate(value?: string | null): Date | null {
     return isNaN(d.getTime()) ? null : d;
 }
 
-function itemFromRecord(r: RecordModel): Item {
-    const files: string[] = Array.isArray(r.images) ? r.images : r.images ? [r.images] : [];
+type RealtimeRecord = Record<string, any>;
 
+/** Loads once, then reloads whenever the server reports a relevant change. */
+function createWatcher<T>(
+    fetcher: () => Promise<T>,
+    callback: (value: T) => void,
+    collections: string | string[],
+    label: string,
+    accept: (record: RealtimeRecord) => boolean = () => true,
+    pollWhenSignedOut = false
+): () => void {
+    let stopped = false;
+
+    const load = async () => {
+        try {
+            const value = await fetcher();
+            if (!stopped) callback(value);
+        } catch (err) {
+            console.error(`Failed to load ${label}:`, err);
+        }
+    };
+
+    load();
+
+    const unsubs = (Array.isArray(collections) ? collections : [collections]).map(collection =>
+        subscribe(collection, event => {
+            if (!event.record || accept(event.record)) load();
+        })
+    );
+
+    // Guests have no realtime socket, so keep their item list fresh with a slow poll.
+    let timer: number | undefined;
+    if (pollWhenSignedOut) {
+        timer = window.setInterval(() => {
+            if (!getToken()) load();
+        }, 30_000);
+    }
+
+    return () => {
+        stopped = true;
+        unsubs.forEach(unsub => unsub());
+        if (timer !== undefined) window.clearInterval(timer);
+    };
+}
+
+// ===========================================================================
+// Items
+// ===========================================================================
+function itemFromApi(r: any): Item {
     return {
         id: r.id,
         userId: r.userId,
@@ -40,53 +82,28 @@ function itemFromRecord(r: RecordModel): Item {
         recoveredAt: toDate(r.recoveredAt),
         recoveredBy: r.recoveredBy ?? null,
         returnedAt: toDate(r.returnedAt),
-        imageUrls: files.map(name => pb.files.getURL(r, name, { thumb: '400x400', download: false })),
-        fullImageUrls: files.map(name => pb.files.getURL(r, name, { download: false })),
-        createdAt: toDate(r.created) ?? new Date(),
+        imageUrls: r.imageUrls ?? [],
+        fullImageUrls: r.fullImageUrls ?? [],
+        createdAt: toDate(r.createdAt) ?? new Date(),
         verifiedAt: toDate(r.verifiedAt)
-    } as Item;
+    };
 }
 
 export async function getAllItems(): Promise<Item[]> {
-    const records = await pb.collection(ITEMS_COL).getFullList({ sort: '-created' });
-    return records.map(itemFromRecord);
+    const rows = await api.get<any[]>('/items');
+    return rows.map(itemFromApi);
 }
 
 export function watchItems(callback: (items: Item[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const items = await getAllItems();
-            if (!stopped) callback(items);
-        } catch (err) {
-            console.error('Failed to load items:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(ITEMS_COL)
-        .subscribe('*', () => {
-            load();
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(getAllItems, callback, 'items', 'items', () => true, true);
 }
 
 interface CreateItemInput {
-    userId: string;
-    userName: string;
-    userEmail: string;
+    // userId / userName / userEmail are accepted for older callers but ignored: the server
+    // always files the report under the signed-in user.
+    userId?: string;
+    userName?: string;
+    userEmail?: string;
     itemName: string;
     category: ItemCategory;
     location: string;
@@ -98,9 +115,6 @@ interface CreateItemInput {
 
 export async function createItem(input: CreateItemInput): Promise<string> {
     const form = new FormData();
-    form.append('userId', input.userId);
-    form.append('userName', input.userName);
-    form.append('userEmail', input.userEmail);
     form.append('itemName', input.itemName);
     form.append('category', input.category);
     form.append('location', input.location);
@@ -111,124 +125,80 @@ export async function createItem(input: CreateItemInput): Promise<string> {
         form.append('images', file);
     }
 
-    const record = await pb.collection(ITEMS_COL).create(form);
-    return record.id;
+    const res = await api.post<{ id: string }>('/items', { form });
+    return res.id;
 }
 
-export async function verifyItem(itemId: string): Promise<void> {
-    await pb.collection(ITEMS_COL).update(itemId, {
-        verified: true,
-        verifiedAt: new Date().toISOString()
-    });
+/** Verifies the report. The server also runs AI matching, notifies the reporter and opens the thread. */
+export async function verifyItem(itemId: string): Promise<{ matchesFound: number }> {
+    const res = await api.post<{ matchesFound: number }>(`/items/${encodeURIComponent(itemId)}/verify`);
+    return { matchesFound: res.matchesFound ?? 0 };
 }
 
-export async function markAsRecovered(itemId: string, adminId: string): Promise<void> {
-    await pb.collection(ITEMS_COL).update(itemId, {
-        recovered: true,
-        recoveredAt: new Date().toISOString(),
-        recoveredBy: adminId
-    });
+/** Marks the item recovered. The server also notifies the reporter and opens the thread. */
+export async function markAsRecovered(itemId: string, _adminId?: string): Promise<void> {
+    await api.post(`/items/${encodeURIComponent(itemId)}/recover`);
 }
 
-export async function toggleItemStatus(itemId: string, current: ItemStatus): Promise<ItemStatus> {
-    const next: ItemStatus =
-        current === 'lost' ? 'found' : current === 'found' ? 'pending' : 'lost';
-    await pb.collection(ITEMS_COL).update(itemId, { status: next });
-    return next;
+// ===========================================================================
+// Notifications
+// ===========================================================================
+function notificationFromApi(r: any): Notification {
+    return {
+        id: String(r.id),
+        userId: String(r.userId),
+        itemId: String(r.itemId ?? ''),
+        message: String(r.message),
+        read: Boolean(r.read),
+        createdAt: toDate(r.createdAt) ?? new Date()
+    };
 }
 
-export async function deleteItem(itemId: string, _imageUrls: string[] = []): Promise<void> {
-    await pb.collection(ITEMS_COL).delete(itemId);
-}
-
+/** Admin only: send a custom notification to a user. */
 export async function sendNotification(
     userId: string,
     itemId: string,
     message: string
 ): Promise<void> {
-    await pb.collection(NOTIFS_COL).create({
-        userId,
-        itemId,
-        message,
-        read: false
-    });
+    await api.post('/notifications', { body: { userId, itemId, message } });
 }
 
-export async function getNotifications(uid: string): Promise<Notification[]> {
-    const records = await pb.collection(NOTIFS_COL).getFullList({
-        filter: pb.filter('userId = {:uid}', { uid }),
-        sort: '-created'
-    });
-
-    return records.map(r => ({
-        id: String(r.id),
-        userId: String(r.userId),
-        itemId: String(r.itemId),
-        message: String(r.message),
-        read: Boolean(r.read),
-        createdAt: toDate(r.created) ?? new Date()
-    })) as Notification[];
+export async function getNotifications(_uid?: string): Promise<Notification[]> {
+    const rows = await api.get<any[]>('/notifications');
+    return rows.map(notificationFromApi);
 }
 
-export async function getUnreadCount(uid: string): Promise<number> {
-    const result = await pb.collection(NOTIFS_COL).getList(1, 1, {
-        filter: pb.filter('userId = {:uid} && read = false', { uid })
-    });
-    return result.totalItems;
+export async function getUnreadCount(_uid?: string): Promise<number> {
+    const res = await api.get<{ count: number }>('/notifications/unread-count');
+    return res.count;
 }
 
 export function watchNotifications(uid: string, callback: (notifs: Notification[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const notifs = await getNotifications(uid);
-            if (!stopped) callback(notifs);
-        } catch (err) {
-            console.error('Failed to load notifications:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(NOTIFS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record || String(record.userId) === uid) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime notifications subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
-}
-
-export async function markAsRead(notifId: string): Promise<void> {
-    await pb.collection(NOTIFS_COL).update(notifId, { read: true });
-}
-
-export async function markAllAsRead(uid: string): Promise<void> {
-    const records = await pb.collection(NOTIFS_COL).getFullList({
-        filter: pb.filter('userId = {:uid} && read = false', { uid })
-    });
-    await Promise.all(
-        records.map(r => pb.collection(NOTIFS_COL).update(r.id, { read: true }))
+    return createWatcher(
+        () => getNotifications(uid),
+        callback,
+        'notifications',
+        'notifications',
+        record => String(record.userId) === uid
     );
 }
 
-export async function deleteNotification(notifId: string): Promise<void> {
-    await pb.collection(NOTIFS_COL).delete(notifId);
+export async function markAsRead(notifId: string): Promise<void> {
+    await api.patch(`/notifications/${encodeURIComponent(notifId)}/read`);
 }
 
-function claimFromRecord(r: RecordModel): Claim {
+export async function markAllAsRead(_uid?: string): Promise<void> {
+    await api.post('/notifications/read-all');
+}
+
+export async function deleteNotification(notifId: string): Promise<void> {
+    await api.delete(`/notifications/${encodeURIComponent(notifId)}`);
+}
+
+// ===========================================================================
+// Claims
+// ===========================================================================
+function claimFromApi(r: any): Claim {
     return {
         id: String(r.id),
         itemId: String(r.itemId),
@@ -242,110 +212,60 @@ function claimFromRecord(r: RecordModel): Claim {
         adminNote: r.adminNote ? String(r.adminNote) : null,
         reviewedBy: r.reviewedBy ? String(r.reviewedBy) : null,
         reviewedAt: toDate(r.reviewedAt),
-        createdAt: toDate(r.created) ?? new Date()
+        createdAt: toDate(r.createdAt) ?? new Date()
     };
 }
 
 interface CreateClaimInput {
     itemId: string;
-    itemName: string;
-    userId: string;
-    userName: string;
-    userEmail: string;
+    // The rest is accepted for older callers; the server fills in the claimant itself.
+    itemName?: string;
+    userId?: string;
+    userName?: string;
+    userEmail?: string;
     contactNumber: string;
     proof: string;
 }
 
 export async function createClaim(input: CreateClaimInput): Promise<string> {
-    const record = await pb.collection(CLAIMS_COL).create({
-        itemId: input.itemId,
-        itemName: input.itemName,
-        userId: input.userId,
-        userName: input.userName,
-        userEmail: input.userEmail,
-        contactNumber: input.contactNumber,
-        proof: input.proof,
-        status: 'pending'
+    const res = await api.post<{ id: string }>('/claims', {
+        body: {
+            itemId: input.itemId,
+            contactNumber: input.contactNumber,
+            proof: input.proof
+        }
     });
-    return record.id;
+    return res.id;
 }
 
-export async function getClaimsByUser(uid: string): Promise<Claim[]> {
-    const records = await pb.collection(CLAIMS_COL).getFullList({
-        filter: pb.filter('userId = {:uid}', { uid }),
-        sort: '-created'
-    });
-    return records.map(claimFromRecord);
+export async function getClaimsByUser(_uid?: string): Promise<Claim[]> {
+    const rows = await api.get<any[]>('/claims/mine');
+    return rows.map(claimFromApi);
 }
 
 export async function getAllClaims(): Promise<Claim[]> {
-    const records = await pb.collection(CLAIMS_COL).getFullList({
-        sort: '-created'
-    });
-    return records.map(claimFromRecord);
+    const rows = await api.get<any[]>('/claims');
+    return rows.map(claimFromApi);
 }
 
 export function watchClaims(callback: (claims: Claim[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const claims = await getAllClaims();
-            if (!stopped) callback(claims);
-        } catch (err) {
-            console.error('Failed to load claims:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(CLAIMS_COL)
-        .subscribe('*', () => {
-            load();
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime claims subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(getAllClaims, callback, 'claims', 'claims');
 }
 
-export async function approveClaim(claimId: string, adminId: string, adminNote: string = ''): Promise<void> {
-    await pb.collection(CLAIMS_COL).update(claimId, {
-        status: 'approved',
-        reviewedBy: adminId,
-        reviewedAt: new Date().toISOString(),
-        adminNote
-    });
+/** Approving also notifies the claimant, marks the item recovered and opens a conversation. */
+export async function approveClaim(claimId: string, _adminId?: string, adminNote: string = ''): Promise<void> {
+    await api.post(`/claims/${encodeURIComponent(claimId)}/approve`, { body: { adminNote } });
 }
 
-export async function rejectClaim(claimId: string, adminId: string, adminNote: string = ''): Promise<void> {
-    await pb.collection(CLAIMS_COL).update(claimId, {
-        status: 'rejected',
-        reviewedBy: adminId,
-        reviewedAt: new Date().toISOString(),
-        adminNote
-    });
+/** Rejecting also notifies the claimant. */
+export async function rejectClaim(claimId: string, _adminId?: string, adminNote: string = ''): Promise<void> {
+    await api.post(`/claims/${encodeURIComponent(claimId)}/reject`, { body: { adminNote } });
 }
 
-export async function getApprovedClaimForItem(itemId: string): Promise<Claim | null> {
-    try {
-        const record = await pb.collection(CLAIMS_COL).getFirstListItem(
-            pb.filter('itemId = {:itemId} && status = "approved"', { itemId })
-        );
-        return claimFromRecord(record);
-    } catch {
-        return null;
-    }
-}
-
-function conversationFromRecord(r: RecordModel): Conversation {
+// ===========================================================================
+// Conversations & messages
+// ===========================================================================
+function conversationFromApi(r: any): Conversation {
     return {
         id: String(r.id),
         itemId: String(r.itemId),
@@ -356,12 +276,12 @@ function conversationFromRecord(r: RecordModel): Conversation {
         user2Name: String(r.user2Name),
         lastMessage: r.lastMessage ? String(r.lastMessage) : null,
         lastMessageAt: toDate(r.lastMessageAt),
-        createdAt: toDate(r.created) ?? new Date(),
+        createdAt: toDate(r.createdAt) ?? new Date(),
         hiddenFor: Array.isArray(r.hiddenFor) ? r.hiddenFor.map(String) : []
     };
 }
 
-function messageFromRecord(r: RecordModel): Message {
+function messageFromApi(r: any): Message {
     return {
         id: String(r.id),
         conversationId: String(r.conversationId),
@@ -370,266 +290,102 @@ function messageFromRecord(r: RecordModel): Message {
         receiverId: String(r.receiverId),
         text: String(r.text || ''),
         read: Boolean(r.read),
-        createdAt: toDate(r.created) ?? new Date()
+        createdAt: toDate(r.createdAt) ?? new Date()
     };
 }
 
-export async function getUserConversations(uid: string): Promise<Conversation[]> {
-    const records = await pb.collection(CONVS_COL).getFullList({
-        filter: pb.filter('user1Id = {:uid} || user2Id = {:uid}', { uid }),
-        sort: '-lastMessageAt,-created'
-    });
-    return records.map(conversationFromRecord);
+export async function getUserConversations(_uid?: string): Promise<Conversation[]> {
+    const rows = await api.get<any[]>('/conversations');
+    return rows.map(conversationFromApi);
 }
 
 export function watchUserConversations(uid: string, callback: (convs: Conversation[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const convs = await getUserConversations(uid);
-            if (!stopped) callback(convs);
-        } catch (err) {
-            console.error('Failed to load conversations:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(CONVS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record) {
-                load();
-                return;
-            }
-            const u1 = String(record.user1Id);
-            const u2 = String(record.user2Id);
-            if (u1 === uid || u2 === uid) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime conversations subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(
+        () => getUserConversations(uid),
+        callback,
+        'conversations',
+        'conversations',
+        record => String(record.user1Id) === uid || String(record.user2Id) === uid
+    );
 }
 
 export async function getConversationById(id: string): Promise<Conversation | null> {
     try {
-        const record = await pb.collection(CONVS_COL).getOne(id);
-        return conversationFromRecord(record);
+        const row = await api.get<any>(`/conversations/${encodeURIComponent(id)}`);
+        return conversationFromApi(row);
     } catch {
         return null;
     }
 }
 
-export async function findConversationBetween(
-    uid1: string,
-    uid2: string,
-    itemId: string
-): Promise<Conversation | null> {
-    try {
-        const record = await pb.collection(CONVS_COL).getFirstListItem(
-            pb.filter(
-                '(user1Id = {:u1} && user2Id = {:u2} || user1Id = {:u2} && user2Id = {:u1}) && itemId = {:itemId}',
-                { u1: uid1, u2: uid2, itemId }
-            )
-        );
-        return conversationFromRecord(record);
-    } catch {
-        return null;
-    }
+/** Hides the chat for this user. When both people hid it, the server deletes it. */
+export async function hideConversationForUser(convId: string, _uid?: string): Promise<void> {
+    await api.post(`/conversations/${encodeURIComponent(convId)}/hide`);
 }
 
-interface CreateConversationInput {
-    itemId: string;
-    itemName: string;
-    user1Id: string;
-    user1Name: string;
-    user2Id: string;
-    user2Name: string;
-}
-
-export async function createConversation(input: CreateConversationInput): Promise<string> {
-    const existing = await findConversationBetween(input.user1Id, input.user2Id, input.itemId);
-    if (existing) return existing.id;
-
-    const record = await pb.collection(CONVS_COL).create({
-        itemId: input.itemId,
-        itemName: input.itemName,
-        user1Id: input.user1Id,
-        user1Name: input.user1Name,
-        user2Id: input.user2Id,
-        user2Name: input.user2Name,
-        lastMessage: '',
-        lastMessageAt: new Date().toISOString(),
-        hiddenFor: []
-    });
-    return record.id;
-}
-
-export async function hideConversationForUser(convId: string, uid: string): Promise<void> {
-    const conv = await pb.collection(CONVS_COL).getOne(convId);
-    const currentHidden: string[] = Array.isArray(conv.hiddenFor) ? conv.hiddenFor.map(String) : [];
-
-    if (currentHidden.includes(uid)) return;
-
-    currentHidden.push(uid);
-
-    await pb.collection(CONVS_COL).update(convId, { hiddenFor: currentHidden });
-
-    if (currentHidden.length >= 2) {
-        try {
-            await pb.collection(CONVS_COL).delete(convId);
-        } catch (err) {
-            console.error('[db] Failed to auto-delete fully-hidden conversation:', err);
-        }
-    }
-}
-
-export async function unhideConversationForUser(convId: string, uid: string): Promise<void> {
-    const conv = await pb.collection(CONVS_COL).getOne(convId);
-    const currentHidden: string[] = Array.isArray(conv.hiddenFor) ? conv.hiddenFor.map(String) : [];
-
-    const updated = currentHidden.filter(id => id !== uid);
-
-    await pb.collection(CONVS_COL).update(convId, { hiddenFor: updated });
+export async function unhideConversationForUser(convId: string, _uid?: string): Promise<void> {
+    await api.post(`/conversations/${encodeURIComponent(convId)}/unhide`);
 }
 
 export async function getMessages(conversationId: string): Promise<Message[]> {
-    const records = await pb.collection(MSGS_COL).getFullList({
-        filter: pb.filter('conversationId = {:cid}', { cid: conversationId }),
-        sort: 'created'
-    });
-    return records.map(messageFromRecord);
+    const rows = await api.get<any[]>(`/conversations/${encodeURIComponent(conversationId)}/messages`);
+    return rows.map(messageFromApi);
 }
 
 export function watchMessages(conversationId: string, callback: (msgs: Message[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const msgs = await getMessages(conversationId);
-            if (!stopped) callback(msgs);
-        } catch (err) {
-            console.error('Failed to load messages:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(MSGS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record || String(record.conversationId) === conversationId) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime messages subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(
+        () => getMessages(conversationId),
+        callback,
+        'messages',
+        'messages',
+        record => String(record.conversationId) === conversationId
+    );
 }
 
 interface SendMessageInput {
     conversationId: string;
-    senderId: string;
-    senderName: string;
-    receiverId: string;
+    // Sender is taken from the login token; the receiver is the other person in the chat.
+    senderId?: string;
+    senderName?: string;
+    receiverId?: string;
     text: string;
 }
 
 export async function sendMessage(input: SendMessageInput): Promise<string> {
-    const record = await pb.collection(MSGS_COL).create({
-        conversationId: input.conversationId,
-        senderId: input.senderId,
-        senderName: input.senderName,
-        receiverId: input.receiverId,
-        text: input.text,
-        read: false
-    });
-
-    try {
-        await pb.collection(CONVS_COL).update(input.conversationId, {
-            lastMessage: input.text,
-            lastMessageAt: new Date().toISOString()
-        });
-    } catch (err) {
-        console.error('Failed to update conversation preview:', err);
-    }
-
-    return record.id;
-}
-
-export async function markConversationAsRead(conversationId: string, uid: string): Promise<void> {
-    const records = await pb.collection(MSGS_COL).getFullList({
-        filter: pb.filter(
-            'conversationId = {:cid} && receiverId = {:uid} && read = false',
-            { cid: conversationId, uid }
-        )
-    });
-    await Promise.all(
-        records.map(r => pb.collection(MSGS_COL).update(r.id, { read: true }))
+    const res = await api.post<any>(
+        `/conversations/${encodeURIComponent(input.conversationId)}/messages`,
+        { body: { text: input.text } }
     );
+    return String(res.id);
 }
 
-export async function getUnreadMessageCount(uid: string): Promise<number> {
+export async function markConversationAsRead(conversationId: string, _uid?: string): Promise<void> {
+    await api.post(`/conversations/${encodeURIComponent(conversationId)}/read`);
+}
+
+export async function getUnreadMessageCount(_uid?: string): Promise<number> {
     try {
-        const result = await pb.collection(MSGS_COL).getList(1, 1, {
-            filter: pb.filter('receiverId = {:uid} && read = false', { uid })
-        });
-        return result.totalItems;
+        const res = await api.get<{ count: number }>('/messages/unread-count');
+        return res.count;
     } catch {
         return 0;
     }
 }
 
 export function watchUnreadMessages(uid: string, callback: (count: number) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        const count = await getUnreadMessageCount(uid);
-        if (!stopped) callback(count);
-    };
-
-    load();
-
-    pb.collection(MSGS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record || String(record.receiverId) === uid || String(record.senderId) === uid) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime unread messages subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(
+        () => getUnreadMessageCount(uid),
+        callback,
+        'messages',
+        'unread messages',
+        record => String(record.receiverId) === uid || String(record.senderId) === uid
+    );
 }
 
-function adminMessageFromRecord(r: RecordModel): AdminMessage {
+// ===========================================================================
+// Admin <-> user inquiries
+// ===========================================================================
+function adminMessageFromApi(r: any): AdminMessage {
     return {
         id: String(r.id),
         userId: String(r.userId),
@@ -640,89 +396,59 @@ function adminMessageFromRecord(r: RecordModel): AdminMessage {
         senderRole: (r.senderRole as AdminMessageRole) || 'user',
         text: String(r.text || ''),
         read: Boolean(r.read),
-        createdAt: toDate(r.created) ?? new Date()
+        createdAt: toDate(r.createdAt) ?? new Date()
     };
 }
 
 interface SendAdminMessageInput {
+    // For a user this is their own id; an admin passes the id of the user they are writing to.
     userId: string;
-    userName: string;
-    userEmail: string;
+    userName?: string;
+    userEmail?: string;
     itemId: string;
-    itemName: string;
+    itemName?: string;
     senderRole: AdminMessageRole;
     text: string;
 }
 
 export async function sendAdminMessage(input: SendAdminMessageInput): Promise<string> {
-    const record = await pb.collection(ADMIN_MSGS_COL).create({
-        userId: input.userId,
-        userName: input.userName,
-        userEmail: input.userEmail,
-        itemId: input.itemId,
-        itemName: input.itemName,
-        senderRole: input.senderRole,
-        text: input.text,
-        read: false
+    const res = await api.post<{ id: string }>('/admin-messages', {
+        body: {
+            itemId: input.itemId,
+            text: input.text,
+            userId: input.senderRole === 'admin' ? input.userId : undefined
+        }
     });
-    return record.id;
+    return res.id;
 }
 
-export async function getAdminMessagesForUser(uid: string): Promise<AdminMessage[]> {
-    const records = await pb.collection(ADMIN_MSGS_COL).getFullList({
-        filter: pb.filter('userId = {:uid}', { uid }),
-        sort: 'created'
-    });
-    return records.map(adminMessageFromRecord);
+/** Signed-in user: their own messages. */
+export async function getAdminMessagesForUser(_uid?: string): Promise<AdminMessage[]> {
+    const rows = await api.get<any[]>('/admin-messages');
+    return rows.map(adminMessageFromApi);
 }
 
 export async function getAdminMessagesForThread(uid: string, itemId: string): Promise<AdminMessage[]> {
-    const records = await pb.collection(ADMIN_MSGS_COL).getFullList({
-        filter: pb.filter('userId = {:uid} && itemId = {:itemId}', { uid, itemId }),
-        sort: 'created'
+    const rows = await api.get<any[]>(`/admin-messages/threads/${encodeURIComponent(itemId)}`, {
+        userId: uid
     });
-    return records.map(adminMessageFromRecord);
+    return rows.map(adminMessageFromApi);
 }
 
+/** Admin only: every inquiry, newest first. */
 export async function getAllAdminMessages(): Promise<AdminMessage[]> {
-    const records = await pb.collection(ADMIN_MSGS_COL).getFullList({
-        sort: '-created'
-    });
-    return records.map(adminMessageFromRecord);
+    const rows = await api.get<any[]>('/admin-messages');
+    return rows.map(adminMessageFromApi);
 }
 
 export function watchAdminMessagesForUser(uid: string, callback: (msgs: AdminMessage[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const msgs = await getAdminMessagesForUser(uid);
-            if (!stopped) callback(msgs);
-        } catch (err) {
-            console.error('Failed to load admin messages:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(ADMIN_MSGS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record || String(record.userId) === uid) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime admin messages subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(
+        () => getAdminMessagesForUser(uid),
+        callback,
+        'admin_messages',
+        'admin messages',
+        record => String(record.userId) === uid
+    );
 }
 
 export function watchAdminMessagesForThread(
@@ -730,84 +456,21 @@ export function watchAdminMessagesForThread(
     itemId: string,
     callback: (msgs: AdminMessage[]) => void
 ): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const msgs = await getAdminMessagesForThread(uid, itemId);
-            if (!stopped) callback(msgs);
-        } catch (err) {
-            console.error('Failed to load admin thread:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(ADMIN_MSGS_COL)
-        .subscribe('*', (e) => {
-            const record = e.record as RecordModel | undefined;
-            if (!record) {
-                load();
-                return;
-            }
-            if (String(record.userId) === uid && String(record.itemId) === itemId) {
-                load();
-            }
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime admin thread subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(
+        () => getAdminMessagesForThread(uid, itemId),
+        callback,
+        'admin_messages',
+        'admin thread',
+        record => String(record.userId) === uid && String(record.itemId) === itemId
+    );
 }
 
 export function watchAllAdminMessages(callback: (msgs: AdminMessage[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const msgs = await getAllAdminMessages();
-            if (!stopped) callback(msgs);
-        } catch (err) {
-            console.error('Failed to load admin messages:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(ADMIN_MSGS_COL)
-        .subscribe('*', () => {
-            load();
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime admin messages subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
+    return createWatcher(getAllAdminMessages, callback, 'admin_messages', 'admin messages');
 }
 
-export async function markAdminThreadAsRead(uid: string, itemId: string, forRole: AdminMessageRole): Promise<void> {
-    const records = await pb.collection(ADMIN_MSGS_COL).getFullList({
-        filter: pb.filter(
-            'userId = {:uid} && itemId = {:itemId} && senderRole != {:role} && read = false',
-            { uid, itemId, role: forRole }
-        )
-    });
-    await Promise.all(
-        records.map(r => pb.collection(ADMIN_MSGS_COL).update(r.id, { read: true }))
-    );
+export async function markAdminThreadAsRead(uid: string, itemId: string, _forRole?: AdminMessageRole): Promise<void> {
+    await api.post(`/admin-messages/threads/${encodeURIComponent(itemId)}/read?userId=${encodeURIComponent(uid)}`);
 }
 
 export function buildAdminThreads(messages: AdminMessage[]): AdminThread[] {
@@ -886,7 +549,10 @@ export function buildUserAdminThreads(messages: AdminMessage[]): AdminThread[] {
     );
 }
 
-function matchFromRecord(r: RecordModel): Match {
+// ===========================================================================
+// AI matches
+// ===========================================================================
+export function matchFromApi(r: any): Match {
     return {
         id: String(r.id),
         lostItemId: String(r.lostItemId),
@@ -895,87 +561,51 @@ function matchFromRecord(r: RecordModel): Match {
         matchReason: String(r.matchReason || ''),
         status: (r.status as Match['status']) || 'pending',
         notifiedAt: toDate(r.notifiedAt),
-        createdAt: toDate(r.created) ?? new Date()
+        createdAt: toDate(r.createdAt) ?? new Date()
     };
 }
 
-export async function saveMatch(
-    lostItemId: string,
-    foundItemId: string,
-    confidenceScore: number,
-    matchReason: string
-): Promise<string> {
-    const existing = await pb.collection(MATCHES_COL).getFullList({
-        filter: pb.filter(
-            '(lostItemId = {:lost} && foundItemId = {:found}) || (lostItemId = {:found} && foundItemId = {:lost})',
-            { lost: lostItemId, found: foundItemId }
-        )
-    });
-
-    if (existing.length > 0) return existing[0].id;
-
-    const record = await pb.collection(MATCHES_COL).create({
-        lostItemId,
-        foundItemId,
-        confidenceScore: Math.round(confidenceScore),
-        matchReason,
-        status: 'pending'
-    });
-
-    return record.id;
-}
-
-export async function getMatchesForItem(itemId: string): Promise<Match[]> {
-    const records = await pb.collection(MATCHES_COL).getFullList({
-        filter: pb.filter('lostItemId = {:id} || foundItemId = {:id}', { id: itemId }),
-        sort: '-confidenceScore'
-    });
-    return records.map(matchFromRecord);
-}
-
+/** Admin: all matches. User: only matches involving their own reports (the server filters). */
 export async function getAllMatches(): Promise<Match[]> {
-    const records = await pb.collection(MATCHES_COL).getFullList({
-        sort: '-confidenceScore'
-    });
-    return records.map(matchFromRecord);
+    const rows = await api.get<any[]>('/matches');
+    return rows.map(matchFromApi);
 }
 
-export async function confirmMatch(matchId: string): Promise<void> {
-    await pb.collection(MATCHES_COL).update(matchId, { status: 'confirmed' });
+/** Confirms the match. The server also opens the chat between the two owners. */
+export async function confirmMatch(matchId: string): Promise<{ conversationId: string | null }> {
+    const res = await api.post<{ conversationId: string | null }>(
+        `/matches/${encodeURIComponent(matchId)}/confirm`
+    );
+    return { conversationId: res.conversationId ?? null };
 }
 
 export async function rejectMatch(matchId: string): Promise<void> {
-    await pb.collection(MATCHES_COL).update(matchId, { status: 'rejected' });
+    await api.post(`/matches/${encodeURIComponent(matchId)}/reject`);
 }
 
-export async function markMatchCompleted(matchId: string): Promise<void> {
-    await pb.collection(MATCHES_COL).update(matchId, { status: 'completed' });
+/** "Item Returned": closes both reports and the match in one step. */
+export async function returnMatch(matchId: string): Promise<void> {
+    await api.post(`/matches/${encodeURIComponent(matchId)}/return`);
 }
 
-export async function markItemReturned(itemId: string): Promise<void> {
-    await pb.collection(ITEMS_COL).update(itemId, {
-        recovered: true,
-        returnedAt: new Date().toISOString()
-    });
-}
-
-export async function updateUserAvatar(uid: string, file: File): Promise<string> {
+// ===========================================================================
+// Users
+// ===========================================================================
+export async function updateUserAvatar(_uid: string, file: File): Promise<string> {
     const form = new FormData();
     form.append('avatar', file);
+    const res = await api.put<{ id: string }>('/users/me/avatar', { form });
+    return res.id;
+}
 
-    const record = await pb.collection('users').update(uid, form);
-    return record.id;
+export async function removeUserAvatar(): Promise<void> {
+    await api.delete('/users/me/avatar');
 }
 
 export async function getUserById(uid: string): Promise<{ fullname: string; avatar: string } | null> {
     try {
-        const rec = await pb.collection('users').getOne(uid);
-        return {
-            fullname: (rec.fullname as string) || (rec.email as string),
-            avatar: rec.avatar
-                ? pb.files.getURL(rec, rec.avatar as string, { thumb: '80x80' })
-                : ''
-        };
+        const rec = await api.get<{ fullname: string; avatar: string }>(`/users/${encodeURIComponent(uid)}`);
+        return { fullname: rec.fullname, avatar: rec.avatar ? thumb(rec.avatar, '80x80') : '' };
     } catch {
         return null;
     }
@@ -985,140 +615,26 @@ export async function getUsersByIds(
     uids: string[]
 ): Promise<Map<string, { fullname: string; avatar: string }>> {
     const map = new Map<string, { fullname: string; avatar: string }>();
-    if (uids.length === 0) return map;
+    const unique = [...new Set(uids)].filter(Boolean);
+    if (unique.length === 0 || !getToken()) return map;
 
     try {
-        const unique = [...new Set(uids)].filter(Boolean);
-        if (unique.length === 0) return map;
-
-        const filter = unique.map(id => `id = "${id}"`).join(' || ');
-        const records = await pb.collection('users').getFullList({ filter });
-
-        for (const rec of records) {
-            map.set(rec.id, {
-                fullname: (rec.fullname as string) || (rec.email as string),
-                avatar: rec.avatar
-                    ? pb.files.getURL(rec, rec.avatar as string, { thumb: '80x80' })
-                    : ''
+        // The server accepts up to 100 ids per request.
+        for (let i = 0; i < unique.length; i += 100) {
+            const chunk = unique.slice(i, i + 100);
+            const rows = await api.get<{ id: string; fullname: string; avatar: string }[]>('/users', {
+                ids: chunk.join(',')
             });
+            for (const rec of rows) {
+                map.set(rec.id, {
+                    fullname: rec.fullname,
+                    avatar: rec.avatar ? thumb(rec.avatar, '80x80') : ''
+                });
+            }
         }
     } catch (err) {
         console.error('Failed to load users:', err);
     }
 
     return map;
-}
-
-function passwordResetFromRecord(r: RecordModel): PasswordReset {
-    return {
-        id: String(r.id),
-        userId: String(r.userId),
-        userName: String(r.userName),
-        userEmail: String(r.userEmail),
-        status: (r.status as PasswordResetStatus) || 'pending',
-        tempPassword: r.tempPassword ? String(r.tempPassword) : null,
-        adminNote: r.adminNote ? String(r.adminNote) : null,
-        reviewedBy: r.reviewedBy ? String(r.reviewedBy) : null,
-        reviewedAt: toDate(r.reviewedAt),
-        createdAt: toDate(r.created) ?? new Date()
-    };
-}
-
-export async function findUserByEmail(email: string): Promise<{ id: string; fullname: string; email: string } | null> {
-    const normalizedEmail = email.toLowerCase().trim();
-
-    try {
-        const record = await pb.collection('users').getFirstListItem(
-            pb.filter('email = {:email}', { email: normalizedEmail })
-        );
-
-        return {
-            id: record.id,
-            fullname: (record.fullname as string) || (record.email as string),
-            email: record.email as string
-        };
-    } catch (err) {
-        console.warn('[db] User not found for email:', normalizedEmail);
-        return null;
-    }
-}
-
-export async function createPasswordReset(
-    userId: string,
-    userName: string,
-    userEmail: string
-): Promise<string> {
-    const record = await pb.collection(PASSWORD_RESETS_COL).create({
-        userId,
-        userName,
-        userEmail,
-        status: 'pending'
-    });
-    return record.id;
-}
-
-export async function getAllPasswordResets(): Promise<PasswordReset[]> {
-    const records = await pb.collection(PASSWORD_RESETS_COL).getFullList({
-        sort: '-created'
-    });
-    return records.map(passwordResetFromRecord);
-}
-
-export function watchPasswordResets(callback: (resets: PasswordReset[]) => void): () => void {
-    let stopped = false;
-    let unsubscribe: (() => Promise<void>) | null = null;
-
-    const load = async () => {
-        try {
-            const resets = await getAllPasswordResets();
-            if (!stopped) callback(resets);
-        } catch (err) {
-            console.error('Failed to load password resets:', err);
-        }
-    };
-
-    load();
-
-    pb.collection(PASSWORD_RESETS_COL)
-        .subscribe('*', () => {
-            load();
-        })
-        .then(unsub => {
-            if (stopped) unsub();
-            else unsubscribe = unsub;
-        })
-        .catch(err => console.error('Realtime password resets subscribe failed:', err));
-
-    return () => {
-        stopped = true;
-        if (unsubscribe) unsubscribe();
-    };
-}
-
-export async function approvePasswordReset(
-    resetId: string,
-    adminId: string,
-    tempPassword: string,
-    adminNote: string = ''
-): Promise<void> {
-    await pb.collection(PASSWORD_RESETS_COL).update(resetId, {
-        status: 'approved',
-        tempPassword,
-        adminNote,
-        reviewedBy: adminId,
-        reviewedAt: new Date().toISOString()
-    });
-}
-
-export async function rejectPasswordReset(
-    resetId: string,
-    adminId: string,
-    adminNote: string = ''
-): Promise<void> {
-    await pb.collection(PASSWORD_RESETS_COL).update(resetId, {
-        status: 'rejected',
-        adminNote,
-        reviewedBy: adminId,
-        reviewedAt: new Date().toISOString()
-    });
 }

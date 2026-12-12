@@ -1,0 +1,10 @@
+fastapi[standard]>=0.115   # includes the `fastapi` CLI, uvicorn, python-multipart, httpx
+SQLAlchemy>=2.0.30
+PyMySQL>=1.1
+cryptography>=42.0        # needed by PyMySQL for MySQL 8 (caching_sha2_password)
+pydantic>=2.7
+pydantic-settings>=2.3
+PyJWT>=2.8
+bcrypt>=4.1
+Pillow>=11.0
+ImageHash>=4.3.1

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sjc-lost-found-v3';
+const CACHE_NAME = 'sjc-lost-found-v6';
 const urlsToCache = [
     '/',
     '/index.html',
@@ -8,6 +8,7 @@ const urlsToCache = [
     '/messages.html',
     '/notifications.html',
     '/index.css',
+    '/home.css',
     '/items.css',
     '/report.css',
     '/admin.css',
@@ -77,7 +78,9 @@ self.addEventListener('fetch', (event) => {
                 return response;
             }).catch(() => {
                 if (event.request.mode === 'navigate') {
-                    return caches.match('/index.html');
+                    // Ignore ?q= / ?category= so linked pages still open offline.
+                    return caches.match(event.request, { ignoreSearch: true })
+                        .then((page) => page || caches.match('/index.html'));
                 }
                 return Response.error();
             });

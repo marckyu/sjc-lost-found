@@ -1,5 +1,4 @@
-import './pb';
-import { pb } from './pb';
+import { api, getSessionUser } from './api';
 import { onAuthChange, getUserProfile, signOut, signIn, requestSignUpOtp, completeSignUp, isValidPhinmaEdEmail } from './auth';
 import { openModal, closeModal, showToast, escapeHtml } from './ui';
 import { watchNotifications, watchUnreadMessages, watchAdminMessagesForUser, watchAllAdminMessages } from './db';
@@ -52,8 +51,7 @@ function applyRoleUI(user: User | null): void {
 }
 
 function hideReportLinksIfCachedAdmin(): void {
-    if (!pb.authStore.isValid) return;
-    const rec = pb.authStore.record;
+    const rec = getSessionUser();
     if (rec?.role === 'admin') {
         document.documentElement.classList.add('is-admin');
         document.querySelectorAll<HTMLElement>('.nav-links a[href="report.html"], .nav-links a[href="index.html"]').forEach(link => {
@@ -521,10 +519,7 @@ async function handleSendOtp(e: Event): Promise<void> {
     submitBtn.innerHTML = '<span class="spinner"></span> Sending...';
 
     try {
-        await pb.send("/request-otp", {
-            method: "POST",
-            body: { email }
-        });
+        await api.post('/auth/password/request-otp', { body: { email } });
 
         showForgotMessage('OTP sent to your PHINMAEd email!', 'success');
         
@@ -565,10 +560,7 @@ async function handleVerifyOtp(e: Event): Promise<void> {
     submitBtn.innerHTML = '<span class="spinner"></span> Resetting...';
 
     try {
-        await pb.send("/verify-otp", {
-            method: "POST",
-            body: { email, otp, password }
-        });
+        await api.post('/auth/password/verify-otp', { body: { email, otp, password } });
 
         showForgotMessage('Password successfully reset! You can now log in.', 'success');
         

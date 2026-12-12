@@ -16,6 +16,11 @@ pocketbase/pb_data/
 pocketbase/cloudflared.exe
 pocketbase/tunnel-url
 
+# FastAPI backend
+backend/.env
+backend/uploads/
+backend/.venv/
+
 .vscode/
 .idea/
 *.swp

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0a2616">
+    <meta name="color-scheme" content="light">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="SJC Lost & Found">
+    <meta name="msapplication-TileColor" content="#0a2616">
+    <meta name="msapplication-tap-highlight" content="no">
+    <title>SJC Admin Dashboard</title>
+    <link rel="icon" type="image/png" sizes="192x192" href="/sjc-logo-192.png">
+    <link rel="icon" type="image/png" sizes="512x512" href="/sjc-logo-512.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/sjc-logo-192.png">
+    <link rel="manifest" href="/manifest.json">
+    <script>
+    (function () {
+        try {
+            if (!localStorage.getItem('sjc_token')) return;
+            var rec = JSON.parse(localStorage.getItem('sjc_user') || 'null');
+            if (rec && rec.role === 'admin') {
+                document.documentElement.classList.add('is-admin');
+                var style = document.createElement('style');
+                style.textContent =
+                    '.nav-links a[href="report.html"], .nav-links a[href="index.html"] { display: none !important; }';
+                document.head.appendChild(style);
+            }
+        } catch (e) { }
+    })();
+    </script>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.js"></script>
+    <link rel="stylesheet" href="/admin.css">
+    <script type="module" src="/src/admin.ts"></script>
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="app-header">
+        <div class="header-inner">
+            <a href="admin.html" class="brand" aria-label="SJC Admin Dashboard home">
+                <span class="sjc-logo"><img src="/sjc-logo.png" alt="" width="40" height="40"></span>
+                <span class="brand-copy">
+                    <strong>Admin Dashboard</strong>
+                    <small>Saint Jude College Manila</small>
+                </span>
+            </a>
+
+            <nav class="header-nav" aria-label="Main navigation">
+                <ul class="nav-links" id="navLinks">
+                    <li><a href="items.html">Lost &amp; Found</a></li>
+                    <li><a href="admin.html" class="active" aria-current="page">Dashboard</a></li>
+                </ul>
+            </nav>
+
+            <div class="header-tools" id="navAuth"></div>
+        </div>
+    </header>
+
+    <section class="page-hero">
+        <div class="container">
+            <h1>Admin Dashboard</h1>
+            <p>Manage all lost and found items in one place.</p>
+        </div>
+    </section>
+
+    <main id="main" tabindex="-1">
+        <div class="container">
+            <section class="stats-grid" aria-label="Item overview">
+                <article class="stat-card">
+                    <strong id="totalItems">0</strong>
+                    <span>Total Items</span>
+                </article>
+                <article class="stat-card lost">
+                    <strong id="lostItems">0</strong>
+                    <span>Lost Items</span>
+                </article>
+                <article class="stat-card found">
+                    <strong id="foundItems">0</strong>
+                    <span>Found Items</span>
+                </article>
+                <article class="stat-card verified">
+                    <strong id="verifiedItems">0</strong>
+                    <span>Verified Items</span>
+                </article>
+                <article class="stat-card recovered">
+                    <strong id="recoveredItems">0</strong>
+                    <span>Recovered Items</span>
+                </article>
+            </section>
+
+            <div class="workspace">
+                <section class="panel items-panel" aria-labelledby="itemsTitle">
+                    <div class="panel-heading">
+                        <div>
+                            <h2 id="itemsTitle">Manage Items</h2>
+                            <p class="panel-sub">Lost &amp; Found Reports. Verify submissions, notify reporters, and mark items as recovered.</p>
+                        </div>
+                    </div>
+
+                    <div class="table-toolbar" role="search">
+                        <div class="search-box">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <label class="sr-only" for="tableSearch">Search items</label>
+                            <input type="search" id="tableSearch" name="q" placeholder="Search items, reporters, email…" autocomplete="off" spellcheck="false">
+                        </div>
+                        <label class="sr-only" for="statusFilter">Filter by status</label>
+                        <select id="statusFilter" name="status" class="filter-select">
+                            <option value="all">All Status</option>
+                            <option value="lost">Lost</option>
+                            <option value="found">Found</option>
+                            <option value="pending">Pending</option>
+                            <option value="verified">Verified</option>
+                            <option value="recovered">Recovered</option>
+                        </select>
+                        <button class="btn btn-secondary" id="refreshBtn" type="button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>
+                            Refresh
+                        </button>
+                    </div>
+
+                    <div id="itemsList" class="table-wrapper">
+                        <div class="skeleton-table" role="status">
+                            <span class="sr-only">Loading items…</span>
+                            <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-60"></div><div class="skeleton-line w-40"></div></div></div>
+                            <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div></div>
+                            <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-60"></div><div class="skeleton-line w-40"></div></div></div>
+                            <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div></div>
+                        </div>
+                    </div>
+
+                    <p class="table-foot" id="itemsResultCount" aria-live="polite"></p>
+                    <div id="pagination" class="pagination"></div>
+                </section>
+
+                <div class="workspace-aside">
+                    <section class="panel ai-panel" aria-labelledby="aiTitle">
+                        <div class="panel-heading">
+                            <div class="ai-head">
+                                <span class="ai-mark" aria-hidden="true">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><circle cx="12" cy="12" r="3"></circle><path d="m16 16-1.9-1.9"></path></svg>
+                                </span>
+                                <div>
+                                    <h2 id="aiTitle">AI Matching Engine</h2>
+                                    <p class="panel-sub">Compares lost and found reports to suggest likely matches.</p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="ai-summary">
+                            <div class="ai-count">
+                                <strong id="aiMatchesCount">0</strong>
+                                <span>Potential Matches</span>
+                            </div>
+                            <button class="btn" id="testMatchBtn" type="button">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"></path><path d="M17 3h2a2 2 0 0 1 2 2v2"></path><path d="M21 17v2a2 2 0 0 1-2 2h-2"></path><path d="M7 21H5a2 2 0 0 1-2-2v-2"></path><circle cx="12" cy="12" r="3"></circle><path d="m16 16-1.9-1.9"></path></svg>
+                                Run AI Match
+                            </button>
+                        </div>
+                        <div id="aiMatchesList" class="queue-list">
+                            <div class="skeleton-stack" role="status">
+                                <span class="sr-only">Loading matches…</span>
+                                <div class="skeleton-item" aria-hidden="true"><div><div class="skeleton-line w-60"></div><div class="skeleton-line w-80"></div></div></div>
+                                <div class="skeleton-item" aria-hidden="true"><div><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div></div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="panel claims-panel" aria-labelledby="claimsTitle">
+                        <div class="panel-heading">
+                            <div>
+                                <h2 id="claimsTitle">Claim Requests</h2>
+                                <p class="panel-sub">Ownership verification. Review the proof before approving.</p>
+                            </div>
+                            <span class="count-pill"><span id="claimsCount">0</span> pending</span>
+                        </div>
+                        <div id="claimsList" class="queue-list">
+                            <div class="skeleton-stack" role="status">
+                                <span class="sr-only">Loading claims…</span>
+                                <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-60"></div><div class="skeleton-line w-40"></div></div></div>
+                                <div class="skeleton-item" aria-hidden="true"><div class="skeleton-thumb"></div><div><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div></div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <footer><p>&copy; 2026 SJC Campus Lost &amp; Found</p></footer>
+
+    <nav class="bottom-nav" aria-label="Mobile navigation">
+        <a href="items.html" class="bn-item">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <span>Lost &amp; Found</span>
+        </a>
+        <a href="admin.html" class="bn-item is-active" aria-current="page">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="7" height="9" x="3" y="3" rx="1"></rect>
+                <rect width="7" height="5" x="14" y="3" rx="1"></rect>
+                <rect width="7" height="9" x="14" y="12" rx="1"></rect>
+                <rect width="7" height="5" x="3" y="16" rx="1"></rect>
+            </svg>
+            <span>Dashboard</span>
+        </a>
+        <a href="messages.html" class="bn-item">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span>Messages</span>
+            <span class="bn-badge" data-msg-badge hidden>0</span>
+        </a>
+        <button type="button" class="bn-item" id="bnProfileBtn">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="8" r="5"></circle>
+                <path d="M20 21a8 8 0 0 0-16 0"></path>
+            </svg>
+            <span>Profile</span>
+        </button>
+    </nav>
+
+    <div class="modal" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+        <div class="modal-content confirm-content">
+            <div class="confirm-icon" id="confirmIcon">?</div>
+            <h2 id="confirmTitle">Are you sure?</h2>
+            <p id="confirmMessage">This action cannot be undone.</p>
+            <div class="confirm-actions">
+                <button class="btn btn-secondary" id="confirmCancel" type="button">Cancel</button>
+                <button class="btn" id="confirmOk" type="button">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="reviewModal" role="dialog" aria-modal="true" aria-labelledby="reviewTitle" hidden>
+        <div class="modal-content">
+            <button class="close-btn" type="button" data-close aria-label="Close dialog">&times;</button>
+            <div class="modal-intro">
+                <span class="modal-logo"><img src="/sjc-logo.png" alt="" width="44" height="44"></span>
+                <div>
+                    <h2 id="reviewTitle">Review Claim</h2>
+                    <p>Approve or reject this claim request.</p>
+                </div>
+            </div>
+            <div class="review-claim-info" id="reviewClaimInfo"></div>
+            <div class="form-group">
+                <label for="reviewNote">Admin Note (optional)</label>
+                <textarea id="reviewNote" name="adminNote" placeholder="Add a note for the user…" maxlength="500"></textarea>
+            </div>
+            <div class="confirm-actions">
+                <button class="btn btn-danger" id="rejectBtn" type="button">Reject</button>
+                <button class="btn" id="approveBtn" type="button">Approve</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="notifyModal" role="dialog" aria-modal="true" aria-labelledby="notifyTitle" hidden>
+        <div class="modal-content">
+            <button class="close-btn" type="button" data-close aria-label="Close dialog">&times;</button>
+            <div class="modal-intro">
+                <span class="modal-logo"><img src="/sjc-logo.png" alt="" width="44" height="44"></span>
+                <div>
+                    <h2 id="notifyTitle">Send Notification</h2>
+                    <p>Send an update to the reporter.</p>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="notifyTo">To</label>
+                <input type="email" id="notifyTo" name="to" readonly>
+            </div>
+            <div class="form-group">
+                <label for="notifySubject">Subject</label>
+                <input type="text" id="notifySubject" name="subject" placeholder="Update about your item…" autocomplete="off">
+            </div>
+            <div class="form-group">
+                <label for="notifyMessage">Message</label>
+                <textarea id="notifyMessage" name="message" data-max="500" placeholder="Type your message…"></textarea>
+                <small class="char-counter" id="notifyCounter">0 / 500</small>
+            </div>
+            <div class="confirm-actions">
+                <button class="btn btn-secondary" type="button" data-close>Cancel</button>
+                <button class="btn" id="notifySend" type="button">Send</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="avatarModal" role="dialog" aria-modal="true" aria-labelledby="avatarTitle" hidden>
+        <div class="modal-content avatar-modal-content">
+            <button class="close-btn" id="closeAvatarBtn" type="button" aria-label="Close dialog">&times;</button>
+            <div class="avatar-modal-header">
+                <div class="avatar-modal-title-wrap">
+                    <span class="modal-logo"><img src="/sjc-logo.png" alt="" width="48" height="48"></span>
+                    <div>
+                        <h2 id="avatarTitle">Change Profile Picture</h2>
+                        <p>Upload and crop your photo (max 5&nbsp;MB).</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="avatar-modal-body">
+                <div id="avatarPreviewStage">
+                    <div id="avatarPreview" class="avatar-preview"></div>
+                    <input type="file" id="avatarInput" accept="image/*" hidden>
+                    <div class="avatar-actions">
+                        <button class="av-btn av-btn-outline" id="avatarChooseBtn" type="button">Choose Photo</button>
+                        <button class="av-btn av-btn-danger" id="avatarRemoveBtn" type="button">Remove</button>
+                    </div>
+                    <div class="avatar-actions">
+                        <button class="av-btn av-btn-outline" type="button" data-close-avatar>Cancel</button>
+                        <button class="av-btn av-btn-solid" id="avatarSaveBtn" type="button">Save</button>
+                    </div>
+                </div>
+
+                <div id="avatarCropArea" hidden>
+                    <div class="avatar-crop-wrapper">
+                        <img id="avatarCropImage" src="" alt="Crop">
+                    </div>
+                    <div class="avatar-actions">
+                        <button class="av-btn av-btn-outline" id="avatarCancelCrop" type="button">Back</button>
+                        <button class="av-btn av-btn-solid" id="avatarApplyCrop" type="button">Apply Crop</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="image-modal" id="imageModal" role="dialog" aria-modal="true" aria-label="Image preview">
+        <button class="image-modal-close" type="button" aria-label="Close">&times;</button>
+        <img id="imageModalImg" src="" alt="Item image">
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
