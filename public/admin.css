@@ -1482,3 +1482,139 @@ html.is-admin .nav-links a[href="index.html"] { display: none !important; }
         flex: 1;
     }
 }
+
+#aiMatchesList .claim-card {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 20px;
+    padding: 20px;
+    background: rgba(255, 255, 255, 0.65);
+    border-radius: 14px;
+    border-left: 4px solid #15803d;
+}
+
+#aiMatchesList .match-thumbs-preview {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+}
+
+#aiMatchesList .match-thumbs-preview img {
+    width: 75px;
+    height: 75px;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 2px solid #dcfce7;
+    background: #f8fdfa;
+}
+
+#aiMatchesList .match-arrow {
+    color: #15803d;
+    font-size: 20px;
+    font-weight: bold;
+}
+
+#aiMatchesList .claim-card-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+#aiMatchesList .claim-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0;
+}
+
+#aiMatchesList .claim-item-name {
+    font-size: 16px;
+    font-weight: 800;
+    color: #0a0a0a;
+}
+
+#aiMatchesList .match-details-text {
+    font-size: 13px;
+    color: #475569;
+    line-height: 1.5;
+    margin: 0;
+}
+
+#aiMatchesList .match-details-text strong {
+    color: #166534;
+}
+
+#aiMatchesList .claim-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+    min-width: 140px;
+}
+
+#aiMatchesList .claim-actions .admin-button {
+    width: 100%;
+    padding: 10px 14px;
+    font-size: 13px;
+    justify-content: center;
+    border-radius: 8px;
+    margin: 0;
+}
+
+#aiMatchesList .admin-button.confirm-btn {
+    background: #166534;
+    color: white;
+    border: 1px solid #166534;
+}
+#aiMatchesList .admin-button.confirm-btn:hover {
+    background: #15803d;
+}
+
+#aiMatchesList .admin-button.dismiss-btn {
+    background: transparent;
+    border: 1px solid #cbd5e1;
+    color: #475569;
+}
+#aiMatchesList .admin-button.dismiss-btn:hover {
+    background: #f1f5f9;
+    color: #dc2626;
+    border-color: #fecaca;
+}
+
+#aiMatchesList .claim-date {
+    font-size: 12px;
+    color: #94a3b8;
+    flex-shrink: 0;
+}
+
+@media (max-width: 850px) {
+    #aiMatchesList .claim-card {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 15px;
+    }
+    
+    #aiMatchesList .match-thumbs-preview {
+        justify-content: center;
+    }
+    
+    #aiMatchesList .claim-card-head {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+    }
+
+    #aiMatchesList .claim-actions {
+        flex-direction: row;
+        min-width: auto;
+    }
+    
+    #aiMatchesList .claim-actions .admin-button {
+        flex: 1;
+    }
+}
